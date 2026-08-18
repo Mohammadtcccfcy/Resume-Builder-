@@ -1,8 +1,6 @@
-# Modular CV Builder
+# Resume Builder
 
 A modern, offline desktop application built with **Python** and **PySide6 (Qt6)** to design, customize, and export professional resumes.
-
----
 
 ## Key Features
 
