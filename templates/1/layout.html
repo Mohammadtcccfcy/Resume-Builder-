@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>{{full_name}} - Resume</title>
+</head>
+
+<body>
+    <table class="cv-shell" width="100%" cellspacing="0" cellpadding="0">
+        <tr>
+            <td class="sidebar" width="31%" valign="top">
+                <div class="photo-wrap">
+                    {{photo}}
+                </div>
+
+                <div class="person-name">{{full_name}}</div>
+                <div class="person-title">{{professional_title}}</div>
+
+                <div class="side-section">
+                    <div class="side-title">CONTACT</div>
+
+                    <div class="side-text">{{email}}</div>
+                    <div class="side-text">{{phone}}</div>
+                    <div class="side-text">{{location}}</div>
+                    <div class="side-text">{{linkedin}}</div>
+                    <div class="side-text">{{github}}</div>
+                    <div class="side-text">{{website}}</div>
+                </div>
+            </td>
+
+            <td class="main" width="69%" valign="top">
+                {{content}}
+            </td>
+        </tr>
+    </table>
+</body>
+</html>
