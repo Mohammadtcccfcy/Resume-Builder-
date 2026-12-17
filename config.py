@@ -1,12 +1,18 @@
 from pathlib import Path
 
-PURPLE = "#673AB7"
-PURPLE_DARK = "#512DA8"
-BACKGROUND = "#F4F4F4"
-RED = "#E85C65"
-TEXT = "#333333"
-BORDER = "#DDDDDD"
-CARD_HEADER = "#90A4AE"
+from theme import (
+    BACKGROUND,
+    BORDER,
+    BRAND as PURPLE,
+    BRAND_DARK as PURPLE_DARK,
+    BRAND_SOFT as CARD_HEADER,
+    DANGER as RED,
+    TEXT,
+)
+
+APP_NAME = "Resume Builder"
+APP_TAGLINE = "Craft a resume that gets you noticed."
+APP_VERSION = "1.1.0"
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -177,3 +183,108 @@ ALL_SECTIONS = [
     "References",
     "Signature",
 ]
+
+REQUIRED_SECTIONS = [
+    "Professional Summary",
+    "Signature",
+]
+
+SECTION_DESCRIPTIONS = {
+    "Personal Details": "Name, contact information and a professional photo.",
+    "Professional Summary": "A short, punchy introduction at the top of your CV.",
+    "Experiences": "Jobs, internships and freelance work.",
+    "Skills": "Tools, technologies and strengths you bring.",
+    "Courses": "Courses, bootcamps and certifications.",
+    "Education": "Degrees, schools and academic highlights.",
+    "Languages": "Languages you speak and your proficiency.",
+    "Projects": "Personal, open-source or client projects.",
+    "Interests": "A few human details that round out your story.",
+    "Additional Information": "Anything that does not fit elsewhere.",
+    "Activities": "Volunteering, clubs and community work.",
+    "Achievements": "Awards, honours and proud moments.",
+    "Objectives": "What you are looking for next.",
+    "References": "People who can vouch for your work.",
+    "Signature": "Draw or upload a handwritten signature.",
+}
+
+FIELD_PLACEHOLDERS = {
+    "Full Name": "e.g. Alex Morgan",
+    "Professional Title": "e.g. Senior Product Designer",
+    "Email": "e.g. alex@example.com",
+    "Phone": "e.g. +1 (415) 555-0132",
+    "Date of Birth": "e.g. 12 March 1994",
+    "City / Country": "e.g. San Francisco, CA",
+    "Address": "Street address (optional)",
+    "LinkedIn": "linkedin.com/in/alexmorgan",
+    "GitHub": "github.com/alexmorgan",
+    "Personal Website": "alexmorgan.design",
+    "Job Title": "e.g. Senior Product Designer",
+    "Company / Organization": "e.g. Northwind Labs",
+    "Location": "e.g. Remote / Berlin",
+    "Start Date": "e.g. Jan 2021",
+    "End Date": "e.g. Present",
+    "Description and Achievements": (
+        "Describe what you built, the impact you had and the tools you used."
+    ),
+    "Skill Name": "e.g. Design Systems",
+    "Skill Level": "e.g. Expert",
+    "Description": "Add a short description.",
+    "Course Name": "e.g. Advanced UX Research",
+    "Provider / Institute": "e.g. Interaction Design Foundation",
+    "Date": "e.g. 2023",
+    "Certificate Link": "Link to the certificate",
+    "Degree": "e.g. BFA Interaction Design",
+    "Field of Study": "e.g. Interaction Design",
+    "University / Institute": "e.g. California College of the Arts",
+    "GPA / Grade": "e.g. 3.8 / 4.0",
+    "Thesis / Description": "Thesis title or a short description.",
+    "Language": "e.g. Spanish",
+    "Level": "e.g. Professional",
+    "Certificate / Score": "e.g. DELE B2",
+    "Project Name": "e.g. Atlas Design System",
+    "Role": "e.g. Lead Designer",
+    "Technologies": "e.g. Figma, React, Storybook",
+    "Project Link": "Link to the live project or repository",
+    "Interest": "e.g. Ceramics",
+    "Title": "e.g. Availability",
+    "Information": "Add the details here.",
+    "Activity Title": "e.g. Mentorship Program",
+    "Organization": "e.g. Design Buddies",
+    "Achievement Title": "e.g. Best Product Design",
+    "Objective Title": "e.g. Product Design roles",
+    "Objective Description": "Describe the role or opportunity you want.",
+    "Relationship": "e.g. Former manager",
+    "Summary": (
+        "Write 2–4 sentences about who you are, what you do best and "
+        "what you are looking for."
+    ),
+}
+
+TEMPLATE_DISPLAY_NAMES = {
+    "1": "Midnight Gold",
+    "2": "Emerald",
+    "3": "Graphite",
+    "4": "Heritage",
+    "5": "LaTeX Classic",
+    "6": "Scholar",
+    "7": "Editorial",
+    "8": "Nordic",
+}
+
+# Groups layouts in the Preview dialog filter. Unknown folders fall back to
+# "More".
+TEMPLATE_CATEGORIES = {
+    "1": "Designed",
+    "2": "Designed",
+    "3": "Designed",
+    "4": "Designed",
+    "5": "Formal",
+    "6": "Formal",
+    "7": "Formal",
+    "8": "Formal",
+}
+
+TEMPLATE_CATEGORY_LABELS = {
+    "Designed": "Designed",
+    "Formal": "Formal (LaTeX-style)",
+}

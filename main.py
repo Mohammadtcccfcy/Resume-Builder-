@@ -6,9 +6,8 @@ from pathlib import Path
 import base64
 import mimetypes
 
-from PySide6.QtCore import QMarginsF, QRectF, QSizeF, Qt, QUrl
-from PySide6.QtGui import QImage, QPageLayout, QPageSize, QPainter, QTextDocument
-from PySide6.QtPrintSupport import QPrinter
+from PySide6.QtCore import QMarginsF, QUrl
+from PySide6.QtGui import QPageLayout, QPageSize
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -18,7 +17,13 @@ from PySide6.QtWidgets import (
     QStackedWidget,
 )
 from PySide6.QtWebEngineCore import QWebEnginePage
-from config import PHOTOS_DIR, SIGNATURES_DIR
+from config import (
+    APP_NAME,
+    APP_VERSION,
+    BORDER,
+    PURPLE,
+    TEXT,
+)
 
 from storage import (
     create_resume,
@@ -33,8 +38,10 @@ from dialogs import TemplateDialog
 from html_utils import (
     _unwrap_legacy_html_document,
     is_supported_rich_html,
+    plain_text_from_html,
     sanitize_limited_html,
 )
+from theme import apply_theme, app_icon
 
 logger = logging.getLogger(__name__)
 
@@ -44,11 +51,11 @@ class ResumeBuilder(QMainWindow):
 
         ensure_directories()
 
-        self.setWindowTitle(
-            "Professional Resume Builder"
-        )
+        self.setWindowTitle(f"{APP_NAME} — {APP_VERSION}")
+        self.setMinimumSize(460, 680)
+        self.setWindowIcon(app_icon())
 
-        self.resize(480, 820)
+        self.resize(560, 880)
 
         self.resumes = load_resumes()
         self._pdf_page = None
@@ -62,6 +69,7 @@ class ResumeBuilder(QMainWindow):
             self.open_resume,
             self.delete_resume,
             self.export_pdf,
+            self.reload_resumes_from_disk,
         )
 
         self.editor_page = EditorPage(
@@ -96,6 +104,9 @@ class ResumeBuilder(QMainWindow):
 
         return (safe_name or "resume") + ".pdf"
 
+    def reload_resumes_from_disk(self):
+        self.resumes = load_resumes()
+
     def refresh_main_page(self):
         self.main_page.set_resumes(
             self.resumes
@@ -125,20 +136,18 @@ class ResumeBuilder(QMainWindow):
 
 
     def open_resume(self, resume_id):
-        resume = self.find_resume(
-            resume_id
-        )
+        resume = self.find_resume(resume_id)
+
+        if not resume:
+            # The resume may have been imported directly to disk.
+            self.resumes = load_resumes()
+            resume = self.find_resume(resume_id)
 
         if not resume:
             return
 
-        self.editor_page.set_resume(
-            resume
-        )
-
-        self.stack.setCurrentWidget(
-            self.editor_page
-        )
+        self.editor_page.set_resume(resume)
+        self.stack.setCurrentWidget(self.editor_page)
 
     def save_current_resume(self):
         resume = getattr(
@@ -167,6 +176,27 @@ class ResumeBuilder(QMainWindow):
             timespec="seconds"
         )
 
+        known_ids = {
+            item.get("id")
+            for item in self.resumes
+            if isinstance(item, dict)
+        }
+
+        # Keep resumes that were imported directly to disk in the list.
+        try:
+            disk_resumes = load_resumes()
+        except Exception:
+            disk_resumes = []
+
+        for item in disk_resumes:
+            if (
+                isinstance(item, dict)
+                and item.get("id")
+                and item.get("id") not in known_ids
+            ):
+                self.resumes.append(item)
+                known_ids.add(item.get("id"))
+
         for index, item in enumerate(self.resumes):
             if (
                 isinstance(item, dict)
@@ -181,10 +211,20 @@ class ResumeBuilder(QMainWindow):
         self.refresh_main_page()
 
     def delete_resume(self, resume_id):
+        resume = self.find_resume(resume_id)
+        display_name = (
+            plain_text_from_html(get_resume_name(resume))
+            if isinstance(resume, dict)
+            else "this resume"
+        )
+
         answer = QMessageBox.question(
             self,
-            "Delete Resume",
-            "Delete this resume?",
+            "Delete resume",
+            f'Delete "{display_name}"?\n\n'
+            "This action cannot be undone.",
+            QMessageBox.Yes | QMessageBox.Cancel,
+            QMessageBox.Cancel,
         )
 
         if answer != QMessageBox.Yes:
@@ -281,7 +321,7 @@ class ResumeBuilder(QMainWindow):
             base_url = QUrl()
 
         default_name = self.safe_pdf_filename(
-            get_resume_name(resume)
+            plain_text_from_html(get_resume_name(resume)) or "resume"
         )
 
         path, _ = QFileDialog.getSaveFileName(
@@ -611,16 +651,23 @@ class ResumeBuilder(QMainWindow):
 
             <style>
                 body {{
-                    font-family: Arial, Helvetica, sans-serif;
-                    color: #222222;
+                    font-family: "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+                    color: {TEXT};
                     font-size: 10pt;
-                    line-height: 1.35;
+                    line-height: 1.45;
+                    margin: 0;
+                    -webkit-print-color-adjust: exact;
+                    print-color-adjust: exact;
+                }}
+
+                .resume-document {{
+                    padding: 2px 0;
                 }}
 
                 table.header-table {{
                     width: 100%;
                     border-collapse: collapse;
-                    margin: 0;
+                    margin: 0 0 6px 0;
                     padding: 0;
                 }}
 
@@ -632,74 +679,81 @@ class ResumeBuilder(QMainWindow):
                 td.photo-cell {{
                     vertical-align: top;
                     text-align: right;
-                    padding: 0 0 0 12px;
+                    padding: 0 0 0 14px;
                 }}
 
                 .profile-photo {{
-                    border: 1px solid #D0D0D0;
+                    border: 1px solid {BORDER};
+                    border-radius: 6px;
+                    object-fit: cover;
                 }}
 
                 h1 {{
-                    font-size: 25pt;
-                    color: #222222;
-                    margin: 0 0 3px 0;
+                    font-size: 24pt;
+                    letter-spacing: -0.4px;
+                    color: {TEXT};
+                    margin: 0 0 2px 0;
                     padding: 0;
                 }}
 
                 .professional-title {{
-                    color: #5E5E5E;
-                    font-size: 12pt;
+                    color: {PURPLE};
+                    font-size: 11.5pt;
+                    font-weight: 600;
                     margin-top: 2px;
-                    margin-bottom: 8px;
+                    margin-bottom: 7px;
                 }}
 
                 .contact {{
-                    color: #555555;
-                    font-size: 9.5pt;
+                    color: #5B5670;
+                    font-size: 9pt;
                     margin-top: 4px;
-                    margin-bottom: 8px;
+                    margin-bottom: 6px;
                 }}
 
                 .contact a {{
-                    color: #1565C0;
-                    text-decoration: underline;
+                    color: {PURPLE};
+                    text-decoration: none;
                 }}
 
                 h1 a {{
-                    color: #1565C0;
-                    text-decoration: underline;
+                    color: {TEXT};
+                    text-decoration: none;
                 }}
-                
 
                 h2 {{
-                    color: #673AB7;
-                    font-size: 13pt;
-                    border-bottom: 1px solid #673AB7;
+                    color: {PURPLE};
+                    font-size: 11.5pt;
+                    font-weight: 700;
+                    letter-spacing: 0.6px;
+                    text-transform: uppercase;
+                    border-bottom: 1.5px solid {PURPLE};
                     padding-bottom: 3px;
-                    margin-top: 14px;
-                    margin-bottom: 7px;
+                    margin-top: 16px;
+                    margin-bottom: 8px;
                 }}
 
                 .entry {{
                     margin-top: 0;
-                    margin-bottom: 9px;
+                    margin-bottom: 10px;
+                    page-break-inside: avoid;
                 }}
 
                 .entry-title {{
-                    color: #222222;
-                    font-weight: bold;
+                    color: {TEXT};
+                    font-weight: 700;
                     font-size: 10.5pt;
                 }}
 
                 .meta {{
-                    color: #666666;
-                    font-size: 9pt;
+                    color: #6B6680;
+                    font-size: 8.8pt;
                     margin-top: 1px;
                 }}
 
                 .description {{
-                    color: #333333;
-                    margin-top: 3px;
+                    color: #3D3A4E;
+                    margin-top: 4px;
                 }}
 
                 .signature-image {{
@@ -948,7 +1002,13 @@ if __name__ == "__main__":
     ensure_directories()
 
     app = QApplication(sys.argv)
-    app.setStyle("Fusion")
+    app.setApplicationName(APP_NAME)
+    app.setApplicationDisplayName(APP_NAME)
+    app.setApplicationVersion(APP_VERSION)
+    app.setOrganizationName("Resume Builder")
+
+    apply_theme(app)
+    app.setWindowIcon(app_icon())
 
     window = ResumeBuilder()
     window.show()

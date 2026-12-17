@@ -1,79 +1,72 @@
-import sys
-import json
-import html
+import logging
 import uuid
 from pathlib import Path
-from datetime import datetime
-from PySide6.QtPrintSupport import QPrinter
 
-from PySide6.QtWidgets import QMenu, QInputDialog
-from PySide6.QtGui import QTextCursor, QTextCharFormat, QColor, QDesktopServices
-from PySide6.QtCore import QUrl, Qt
-
-from PySide6.QtCore import (
-    Qt,
-    QPoint,
-    QSize,
-    QSizeF,
-    QTimer,
-    QMarginsF,
-    QUrl,
-)
-from PySide6.QtGui import (
-    QPainter,
-    QPen,
-    QPixmap,
-    QTextDocument,
-    QPageLayout,
-    QPageSize,
-    QImage,
-    QColor,
-)
-
-from PySide6.QtWidgets import (
-    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-    QLabel, QPushButton, QLineEdit, QTextEdit, QScrollArea, QFrame,
-    QFileDialog, QMessageBox, QComboBox, QCheckBox, QDialog, QSplitter,
-    QStackedWidget, QMenu, QInputDialog, QGridLayout, QSpacerItem, 
-    QSizePolicy, QDialogButtonBox, QListWidget
-)
-
-from PySide6.QtGui import QTextCursor, QTextCharFormat, QColor
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QStackedWidget
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import QPoint, QRectF, QSize, QTimer, Qt, QUrl
 from PySide6.QtGui import (
     QColor,
     QDesktopServices,
+    QFont,
+    QImage,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPixmap,
     QTextCharFormat,
     QTextCursor,
 )
-
-from html_utils import (
-    ask_for_url,
-    normalize_external_url,
-    sanitize_limited_html,
-    _unwrap_legacy_html_document,
+from PySide6.QtWidgets import (
+    QFileDialog,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMenu,
+    QMessageBox,
+    QPushButton,
+    QSizePolicy,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
 )
 
-from storage import danger_button, ensure_directories, neutral_button, primary_button
-
 from config import (
-    CARD_HEADER,
+    FIELD_PLACEHOLDERS,
     PHOTOS_DIR,
-    PURPLE,
     SECTION_FIELDS,
     SECTION_ICONS,
     SIGNATURES_DIR,
     SINGLE_SECTIONS,
 )
-
-import re
-from html.parser import HTMLParser
-from urllib.parse import urlparse
-import logging
+from html_utils import (
+    _unwrap_legacy_html_document,
+    ask_for_url,
+    is_supported_rich_html,
+    normalize_external_url,
+    sanitize_limited_html,
+)
+from storage import ensure_directories, neutral_button, primary_button
+from theme import (
+    BORDER,
+    BORDER_STRONG,
+    BRAND,
+    BRAND_DARK,
+    BRAND_SOFT,
+    BRAND_SOFT_2,
+    FAINT,
+    MUTED,
+    SUCCESS,
+    SUCCESS_SOFT,
+    SURFACE,
+    TEXT,
+)
 
 logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
 
 def _safe_existing_path(value, base_dir):
     if not value:
@@ -96,6 +89,52 @@ def _safe_existing_path(value, base_dir):
     return str(path)
 
 
+def rounded_pixmap(source: QPixmap, width: int, height: int, radius: int) -> QPixmap:
+    """Scale *source* to fill and return a pixmap with rounded corners."""
+
+    scaled = source.scaled(
+        width,
+        height,
+        Qt.KeepAspectRatioByExpanding,
+        Qt.SmoothTransformation,
+    )
+    x = max(0, (scaled.width() - width) // 2)
+    y = max(0, (scaled.height() - height) // 2)
+    cropped = scaled.copy(x, y, width, height)
+
+    result = QPixmap(width, height)
+    result.fill(Qt.transparent)
+
+    painter = QPainter(result)
+    painter.setRenderHint(QPainter.Antialiasing, True)
+    path = QPainterPath()
+    path.addRoundedRect(QRectF(0, 0, width, height), radius, radius)
+    painter.setClipPath(path)
+    painter.drawPixmap(0, 0, cropped)
+    painter.end()
+    return result
+
+
+def section_record_count(section_name: str, records) -> int:
+    """Count records in a section that contain at least one real value."""
+
+    if not isinstance(records, list):
+        return 0
+
+    count = 0
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        if any(str(value).strip() for value in record.values()):
+            count += 1
+    return count
+
+
+# ---------------------------------------------------------------------------
+# Rich text inputs
+# ---------------------------------------------------------------------------
+
+
 class LinkTextEdit(QTextEdit):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -105,17 +144,21 @@ class LinkTextEdit(QTextEdit):
         menu = QMenu(self)
 
         undo_action = menu.addAction("Undo")
+        undo_action.setEnabled(self.document().isUndoAvailable())
         undo_action.triggered.connect(self.undo)
 
         redo_action = menu.addAction("Redo")
+        redo_action.setEnabled(self.document().isRedoAvailable())
         redo_action.triggered.connect(self.redo)
 
         menu.addSeparator()
 
         cut_action = menu.addAction("Cut")
+        cut_action.setEnabled(self.textCursor().hasSelection())
         cut_action.triggered.connect(self.cut)
 
         copy_action = menu.addAction("Copy")
+        copy_action.setEnabled(self.textCursor().hasSelection())
         copy_action.triggered.connect(self.copy)
 
         paste_action = menu.addAction("Paste")
@@ -128,28 +171,11 @@ class LinkTextEdit(QTextEdit):
 
         menu.addSeparator()
 
-        link_action = menu.addAction("🔗 Link it")
+        link_action = menu.addAction("🔗  Add or edit link")
         link_action.triggered.connect(self.add_edit_link)
 
-        remove_action = menu.addAction("❌ Remove Link")
+        remove_action = menu.addAction("✂  Remove link")
         remove_action.triggered.connect(self.remove_link)
-
-        menu.setStyleSheet("""
-            QMenu {
-                background-color: white;
-                color: black;
-                border: 1px solid #ccc;
-            }
-            QMenu::item {
-                padding: 6px 24px 6px 24px;
-                background-color: transparent;
-                color: black;
-            }
-            QMenu::item:selected {
-                background-color: #e6f0ff;
-                color: black;
-            }
-        """)
 
         menu.exec(event.globalPos())
 
@@ -159,8 +185,8 @@ class LinkTextEdit(QTextEdit):
         if not cursor.hasSelection():
             QMessageBox.information(
                 self,
-                "Link it",
-                "Select some text first.",
+                "Add link",
+                "Select some text first, then right-click to add a link.",
             )
             return
 
@@ -168,22 +194,14 @@ class LinkTextEdit(QTextEdit):
         if not ok:
             return
 
-        url = normalize_external_url(url.strip())
-        if not url:
-            return
-
-        if not url.lower().startswith(("http://", "https://")):
-            url = "https://" + url
-
         fmt = QTextCharFormat()
         fmt.setAnchor(True)
         fmt.setAnchorHref(url)
-        fmt.setForeground(QColor("#0066cc"))
+        fmt.setForeground(QColor(BRAND_DARK))
         fmt.setFontUnderline(True)
 
         cursor.mergeCharFormat(fmt)
         self.setTextCursor(cursor)
-
 
     def remove_link(self):
         cursor = self.textCursor()
@@ -195,36 +213,21 @@ class LinkTextEdit(QTextEdit):
         fmt.setAnchor(False)
         fmt.setAnchorHref("")
         fmt.setFontUnderline(False)
-        fmt.setForeground(QColor("#202020"))
+        fmt.setForeground(QColor(TEXT))
 
         cursor.mergeCharFormat(fmt)
         self.setTextCursor(cursor)
-
-
 
 
 class SingleLineLinkTextEdit(LinkTextEdit):
     def __init__(self, parent=None):
         super().__init__(parent)
 
-        self.setFixedHeight(32)
+        self.setFixedHeight(38)
         self.setLineWrapMode(QTextEdit.NoWrap)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setTabChangesFocus(True)
-
-        self.setStyleSheet("""
-            QTextEdit {
-                background-color: #ffffff;
-                color: #202020;
-                border: 1px solid #a0a0a0;
-                border-radius: 3px;
-                padding: 3px 5px;
-            }
-            QTextEdit:focus {
-                border-color: #4c8ed9;
-            }
-        """)
 
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key_Return, Qt.Key_Enter):
@@ -242,12 +245,13 @@ class SingleLineLinkTextEdit(LinkTextEdit):
             if url:
                 safe_url = normalize_external_url(url)
                 if safe_url:
-                    QDesktopServices.openUrl(QUrl(url))
+                    QDesktopServices.openUrl(QUrl(safe_url))
                     return
 
 
-
 class OutlinedInput(QFrame):
+    """Label + rich-text input with a clean, consistent look."""
+
     def __init__(
         self,
         label_text,
@@ -262,84 +266,51 @@ class OutlinedInput(QFrame):
 
         self.setObjectName("outlinedContainer")
 
-        self.setStyleSheet("""
-            QFrame#outlinedContainer {
-                background-color: #ffffff;
-                border: 1px solid #BDBDBD;
-                border-radius: 6px;
-            }
-
-            QFrame#outlinedContainer QLabel {
-                color: #666666;
-                background-color: #ffffff;
-                border: none;
-                font-size: 11px;
-                padding-left: 2px;
-                padding-right: 2px;
-            }
-
-            QFrame#outlinedContainer QTextEdit {
-                color: #303030;
-                background-color: #ffffff;
-                border: none;
-                padding: 2px;
-                font-size: 12px;
-                selection-background-color: #D1C4E9;
-            }
-
-            QFrame#outlinedContainer QTextEdit:focus {
-                border: none;
-            }
-        """)
-
         self.input_layout = QVBoxLayout(self)
-        self.input_layout.setContentsMargins(8, 4, 8, 4)
-        self.input_layout.setSpacing(2)
+        self.input_layout.setContentsMargins(0, 0, 0, 0)
+        self.input_layout.setSpacing(6)
 
         self.label = QLabel(label_text, self)
-        self.label.setSizePolicy(
-            QSizePolicy.Maximum,
-            QSizePolicy.Fixed,
+        self.label.setSizePolicy(QSizePolicy.Maximum, QSizePolicy.Fixed)
+        self.label.setStyleSheet(
+            f"color: {MUTED}; font-size: 11px; font-weight: 600; padding-left: 1px;"
         )
 
         self.input_layout.addWidget(self.label)
 
         if multiline:
             self.input = LinkTextEdit(self)
-
-            self.input.setMinimumHeight(78)
-            self.input.setMaximumHeight(130)
+            self.input.setMinimumHeight(96)
+            self.input.setMaximumHeight(190)
             self.input.setAcceptRichText(True)
-
         else:
             self.input = SingleLineLinkTextEdit(self)
-
-            self.input.setMinimumHeight(30)
-            self.input.setFixedHeight(30)
             self.input.setAcceptRichText(True)
-            self.input.setLineWrapMode(QTextEdit.NoWrap)
-            self.input.setVerticalScrollBarPolicy(
-                Qt.ScrollBarAlwaysOff
-            )
-            self.input.setHorizontalScrollBarPolicy(
-                Qt.ScrollBarAlwaysOff
-            )
 
-        self.input.setStyleSheet("""
-            QTextEdit {
-                color: #303030;
-                background-color: #ffffff;
-                border: none;
-                padding: 2px;
-                font-size: 12px;
-                selection-background-color: #D1C4E9;
-            }
+        self.input.setStyleSheet(
+            f"""
+            QTextEdit {{
+                color: {TEXT};
+                background-color: {SURFACE};
+                border: 1px solid {BORDER};
+                border-radius: 9px;
+                padding: 7px 9px;
+                font-size: 13px;
+                selection-background-color: {BRAND_SOFT_2};
+                selection-color: {TEXT};
+            }}
+            QTextEdit:focus {{
+                border: 1px solid {BRAND};
+                background-color: #FEFDFF;
+            }}
+            """
+        )
 
-            QTextEdit:focus {
-                border: none;
-                outline: none;
-            }
-        """)
+        placeholder = FIELD_PLACEHOLDERS.get(
+            label_text,
+            "Write here…" if multiline else "",
+        )
+        self.input.setPlaceholderText(placeholder)
 
         self.input_layout.addWidget(self.input)
 
@@ -354,19 +325,21 @@ class OutlinedInput(QFrame):
 
     def set_value(self, value):
         val_str = str(value or "")
-        if hasattr(self.input, "setHtml"):
+        if not hasattr(self.input, "setHtml"):
+            if hasattr(self.input, "setText"):
+                self.input.setText(val_str)
+            return
+
+        if is_supported_rich_html(val_str):
             cleaned = sanitize_limited_html(val_str)
             if cleaned:
                 self.input.setHtml(cleaned)
-            else:
-                self.input.setPlainText(_unwrap_legacy_html_document(val_str))
-        elif hasattr(self.input, "setText"):
-            self.input.setText(val_str)
+                return
+
+        # Plain text: keep existing line breaks intact.
+        self.input.setPlainText(_unwrap_legacy_html_document(val_str))
 
     def setPlainText(self, text):
-        """
-        Sets plain text manually when needed.
-        """
         self.input.setPlainText(str(text or ""))
 
     def setHtml(self, value):
@@ -376,115 +349,72 @@ class OutlinedInput(QFrame):
         return self.value()
 
     def toPlainText(self):
-        """
-        Returns the current content as plain text.
-        """
         return self.input.toPlainText()
 
-                                                         
+
+# ---------------------------------------------------------------------------
+# Photo picker
+# ---------------------------------------------------------------------------
+
 
 class PhotoWidget(QFrame):
-    """
-    مدیریت عکس حرفه‌ای رزومه.
-
-    تصویر انتخاب‌شده:
-        1. از مرکز با نسبت 3:4 برش می‌خورد.
-        2. به اندازه 750×1000 تبدیل می‌شود.
-        3. در resume_data/photos ذخیره می‌شود.
-    """
+    """Pick, crop (3:4) and store a profile photo."""
 
     TARGET_WIDTH = 750
     TARGET_HEIGHT = 1000
 
-    PREVIEW_WIDTH = 120
-    PREVIEW_HEIGHT = 160
+    PREVIEW_WIDTH = 96
+    PREVIEW_HEIGHT = 128
 
     def __init__(self, image_path="", parent=None):
         super().__init__(parent)
 
         self.image_path = str(image_path or "")
-
         self.setObjectName("photoWidget")
 
-        self.setStyleSheet("""
-            QFrame#photoWidget {
-                background: #FAFAFA;
-                border: 1px solid #D3D3D3;
-                border-radius: 7px;
-            }
-        """)
-
         root = QHBoxLayout(self)
-        root.setContentsMargins(12, 12, 12, 12)
-        root.setSpacing(15)
+        root.setContentsMargins(14, 14, 14, 14)
+        root.setSpacing(16)
 
         self.preview = QLabel()
-        self.preview.setFixedSize(
-            self.PREVIEW_WIDTH,
-            self.PREVIEW_HEIGHT,
-        )
+        self.preview.setFixedSize(self.PREVIEW_WIDTH, self.PREVIEW_HEIGHT)
         self.preview.setAlignment(Qt.AlignCenter)
 
-        self.preview.setStyleSheet("""
-            QLabel {
-                background: white;
-                color: #888888;
-                border: 1px dashed #9E9E9E;
-                border-radius: 5px;
-                font-size: 11px;
-            }
-        """)
-
         controls = QVBoxLayout()
-        controls.setSpacing(8)
+        controls.setSpacing(6)
 
-        title = QLabel("Professional Photo")
-
-        title.setStyleSheet("""
-            QLabel {
-                color: #333333;
-                font-size: 13px;
-                font-weight: bold;
-                border: none;
-                background: transparent;
-            }
-        """)
+        title = QLabel("Professional photo")
+        title.setStyleSheet(
+            f"color: {TEXT}; font-size: 13px; font-weight: 600;"
+        )
 
         description = QLabel(
-            "Optional professional headshot.\n"
-            "The image will be center-cropped to a 3:4 portrait ratio."
+            "Optional. The image is center-cropped to a 3:4 portrait "
+            "ratio automatically."
         )
-
         description.setWordWrap(True)
+        description.setStyleSheet(f"color: {MUTED}; font-size: 11px;")
 
-        description.setStyleSheet("""
-            QLabel {
-                color: #666666;
-                font-size: 10px;
-                border: none;
-                background: transparent;
-            }
-        """)
-
-        self.select_button = QPushButton("Choose Photo")
+        self.select_button = QPushButton("Choose photo")
         self.select_button.setCursor(Qt.PointingHandCursor)
         self.select_button.setStyleSheet(primary_button())
-        self.select_button.clicked.connect(
-            self.choose_photo
-        )
+        self.select_button.clicked.connect(self.choose_photo)
 
-        self.remove_button = QPushButton("Remove Photo")
+        self.remove_button = QPushButton("Remove")
         self.remove_button.setCursor(Qt.PointingHandCursor)
-        self.remove_button.setStyleSheet(danger_button())
-        self.remove_button.clicked.connect(
-            self.remove_photo
-        )
+        self.remove_button.setStyleSheet(neutral_button())
+        self.remove_button.clicked.connect(self.remove_photo)
+
+        buttons_row = QHBoxLayout()
+        buttons_row.setSpacing(8)
+        buttons_row.addWidget(self.select_button)
+        buttons_row.addWidget(self.remove_button)
+        buttons_row.addStretch()
 
         controls.addWidget(title)
         controls.addWidget(description)
         controls.addStretch()
-        controls.addWidget(self.select_button)
-        controls.addWidget(self.remove_button)
+        controls.addLayout(buttons_row)
 
         root.addWidget(self.preview)
         root.addLayout(controls, 1)
@@ -494,14 +424,14 @@ class PhotoWidget(QFrame):
     def choose_photo(self):
         source_path, _ = QFileDialog.getOpenFileName(
             self,
-            "Select Professional Photo",
+            "Select professional photo",
             "",
             (
-                "Image Files (*.jpg *.jpeg *.png *.webp);;"
-                "JPEG Files (*.jpg *.jpeg);;"
-                "PNG Files (*.png);;"
-                "WebP Files (*.webp);;"
-                "All Files (*.*)"
+                "Image files (*.jpg *.jpeg *.png *.webp);;"
+                "JPEG files (*.jpg *.jpeg);;"
+                "PNG files (*.png);;"
+                "WebP files (*.webp);;"
+                "All files (*.*)"
             ),
         )
 
@@ -513,24 +443,18 @@ class PhotoWidget(QFrame):
         if source_pixmap.isNull():
             QMessageBox.warning(
                 self,
-                "Invalid Image",
+                "Invalid image",
                 "The selected file is not a valid or supported image.",
             )
             return
 
         try:
-            saved_path = self.create_standard_photo(
-                source_pixmap
-            )
-
+            saved_path = self.create_standard_photo(source_pixmap)
         except Exception as error:
             QMessageBox.critical(
                 self,
-                "Photo Error",
-                (
-                    "The photo could not be processed.\n\n"
-                    f"Details: {error}"
-                ),
+                "Photo error",
+                "The photo could not be processed.\n\n" f"Details: {error}",
             )
             return
 
@@ -546,49 +470,21 @@ class PhotoWidget(QFrame):
         if source_width <= 0 or source_height <= 0:
             raise ValueError("The image has invalid dimensions.")
 
-        target_ratio = (
-            self.TARGET_WIDTH /
-            self.TARGET_HEIGHT
-        )
-
-        source_ratio = (
-            source_width /
-            source_height
-        )
+        target_ratio = self.TARGET_WIDTH / self.TARGET_HEIGHT
+        source_ratio = source_width / source_height
 
         if source_ratio > target_ratio:
-                                       
             crop_height = source_height
-            crop_width = int(
-                crop_height * target_ratio
-            )
-
-            crop_x = (
-                source_width - crop_width
-            ) // 2
-
+            crop_width = int(crop_height * target_ratio)
+            crop_x = (source_width - crop_width) // 2
             crop_y = 0
-
         else:
-                                       
             crop_width = source_width
-            crop_height = int(
-                crop_width / target_ratio
-            )
-
+            crop_height = int(crop_width / target_ratio)
             crop_x = 0
+            crop_y = (source_height - crop_height) // 2
 
-            crop_y = (
-                source_height - crop_height
-            ) // 2
-
-        cropped = pixmap.copy(
-            crop_x,
-            crop_y,
-            crop_width,
-            crop_height,
-        )
-
+        cropped = pixmap.copy(crop_x, crop_y, crop_width, crop_height)
         normalized = cropped.scaled(
             self.TARGET_WIDTH,
             self.TARGET_HEIGHT,
@@ -596,21 +492,11 @@ class PhotoWidget(QFrame):
             Qt.SmoothTransformation,
         )
 
-        destination = (
-            PHOTOS_DIR /
-            f"photo_{uuid.uuid4().hex}.jpg"
-        )
-
-        saved = normalized.save(
-            str(destination),
-            "JPG",
-            92,
-        )
+        destination = PHOTOS_DIR / f"photo_{uuid.uuid4().hex}.jpg"
+        saved = normalized.save(str(destination), "JPG", 92)
 
         if not saved:
-            raise IOError(
-                "The standardized photo could not be saved."
-            )
+            raise IOError("The standardized photo could not be saved.")
 
         return str(destination)
 
@@ -619,54 +505,59 @@ class PhotoWidget(QFrame):
         self.refresh_preview()
 
     def refresh_preview(self):
-        if (
-            self.image_path
-            and Path(self.image_path).exists()
-        ):
+        if self.image_path and Path(self.image_path).exists():
             pixmap = QPixmap(self.image_path)
-
             if not pixmap.isNull():
-                preview_pixmap = pixmap.scaled(
-                    self.PREVIEW_WIDTH,
-                    self.PREVIEW_HEIGHT,
-                    Qt.IgnoreAspectRatio,
-                    Qt.SmoothTransformation,
+                self.preview.setPixmap(
+                    rounded_pixmap(
+                        pixmap,
+                        self.PREVIEW_WIDTH,
+                        self.PREVIEW_HEIGHT,
+                        10,
+                    )
                 )
-
-                self.preview.setText("")
-                self.preview.setPixmap(preview_pixmap)
-
-                self.select_button.setText(
-                    "Change Photo"
+                self.preview.setStyleSheet(
+                    f"border: 1px solid {BORDER}; border-radius: 10px; background: white;"
                 )
-
+                self.select_button.setText("Change photo")
                 self.remove_button.setVisible(True)
                 return
 
         self.preview.clear()
-        self.preview.setText(
-            "No Photo\n\n3:4"
+        self.preview.setText("No photo\n\n3 : 4")
+        self.preview.setStyleSheet(
+            f"""
+            QLabel {{
+                background: {SURFACE};
+                color: {FAINT};
+                border: 1px dashed {BORDER_STRONG};
+                border-radius: 10px;
+                font-size: 11px;
+                font-weight: 600;
+            }}
+            """
         )
-
-        self.select_button.setText(
-            "Choose Photo"
-        )
-
+        self.select_button.setText("Choose photo")
         self.remove_button.setVisible(False)
 
     def value(self):
         return _safe_existing_path(self.image_path, PHOTOS_DIR)
 
 
-                                                           
-                
-                                                           
+# ---------------------------------------------------------------------------
+# Signature pad
+# ---------------------------------------------------------------------------
+
 
 class SignatureWidget(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setMinimumSize(440, 180)
+        self.setMinimumSize(360, 160)
         self.setMaximumHeight(180)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setCursor(Qt.CrossCursor)
+        self.setAttribute(Qt.WA_StyledBackground, True)
+
         self.canvas_size = QSize(440, 180)
         self.pixmap = QPixmap(self.canvas_size)
         self.pixmap.fill(Qt.transparent)
@@ -683,13 +574,26 @@ class SignatureWidget(QWidget):
             Qt.RoundJoin,
         )
         self.setStyleSheet(
-            "SignatureWidget { background: white; border: 1px solid #D0D5DD; border-radius: 8px; }"
+            f"""
+            SignatureWidget {{
+                background: {SURFACE};
+                border: 1px dashed {BORDER_STRONG};
+                border-radius: 12px;
+            }}
+            """
         )
+
+    def _to_canvas(self, point):
+        if self.width() <= 0 or self.height() <= 0:
+            return QPoint()
+        x = int(point.x() * self.canvas_size.width() / self.width())
+        y = int(point.y() * self.canvas_size.height() / self.height())
+        return QPoint(x, y)
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
             self.drawing = True
-            self.last_point = event.position().toPoint()
+            self.last_point = self._to_canvas(event.position().toPoint())
             self.has_signature = True
             self.dirty = True
             event.accept()
@@ -701,7 +605,7 @@ class SignatureWidget(QWidget):
             painter = QPainter(self.pixmap)
             painter.setRenderHint(QPainter.Antialiasing, True)
             painter.setPen(self.pen)
-            current_point = event.position().toPoint()
+            current_point = self._to_canvas(event.position().toPoint())
             painter.drawLine(self.last_point, current_point)
             painter.end()
             self.last_point = current_point
@@ -722,11 +626,20 @@ class SignatureWidget(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
-        painter.drawPixmap(0, 0, self.pixmap)
-        painter.end()
+        painter.drawPixmap(self.rect(), self.pixmap)
 
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
+        if not self.has_signature:
+            font = QFont(self.font())
+            font.setPointSize(10)
+            painter.setFont(font)
+            painter.setPen(QColor(FAINT))
+            painter.drawText(
+                self.rect(),
+                Qt.AlignCenter,
+                "Draw your signature here",
+            )
+
+        painter.end()
 
     def clear(self):
         self.pixmap = QPixmap(self.canvas_size)
@@ -739,7 +652,7 @@ class SignatureWidget(QWidget):
     def select_image(self):
         file_path, _ = QFileDialog.getOpenFileName(
             self,
-            "Select Signature Image",
+            "Select signature image",
             "",
             "Images (*.png *.jpg *.jpeg *.webp *.bmp)",
         )
@@ -819,10 +732,7 @@ class SignatureWidget(QWidget):
         path = SIGNATURES_DIR / f"signature_{uuid.uuid4().hex}.png"
         image = self.pixmap.toImage().convertToFormat(QImage.Format_RGBA8888)
         if not image.save(str(path), "PNG"):
-            logger.error(
-                "Failed to save signature image to %s",
-                path,
-            )
+            logger.error("Failed to save signature image to %s", path)
             return ""
         self.saved_path = str(path)
         self.dirty = False
@@ -846,6 +756,12 @@ class SignatureWidget(QWidget):
         else:
             self.clear()
 
+
+# ---------------------------------------------------------------------------
+# Entry card (used inside SectionDialog)
+# ---------------------------------------------------------------------------
+
+
 class EntryCard(QFrame):
     def __init__(
         self,
@@ -855,6 +771,7 @@ class EntryCard(QFrame):
         move_up_callback,
         move_down_callback,
         delete_callback,
+        total_count=None,
         parent=None,
     ):
         super().__init__(parent)
@@ -862,6 +779,7 @@ class EntryCard(QFrame):
         self.section_name = section_name
         self.index = index
         self.record = dict(record or {})
+        self.total_count = total_count
 
         self.move_up_callback = move_up_callback
         self.move_down_callback = move_down_callback
@@ -872,269 +790,167 @@ class EntryCard(QFrame):
         self.photo_widget = None
 
         self.setObjectName("entryCard")
-
-        self.setStyleSheet("""
-            QFrame#entryCard {
-                background: white;
-                border: 1px solid #D8D8D8;
-                border-radius: 7px;
-            }
-        """)
-
-        self.setSizePolicy(
-            QSizePolicy.Expanding,
-            QSizePolicy.Maximum,
-        )
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(0, 0, 0, 10)
-        root.setSpacing(9)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
 
-                  
         header = QFrame()
-        header.setObjectName("cardHeader")
-        header.setFixedHeight(35)
-
-        header.setStyleSheet(f"""
-            QFrame#cardHeader {{
-                background: {CARD_HEADER};
-                border: none;
-                border-top-left-radius: 6px;
-                border-top-right-radius: 6px;
-            }}
-        """)
+        header.setObjectName("entryHeader")
+        header.setFixedHeight(50)
 
         header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(10, 0, 5, 0)
-        header_layout.setSpacing(2)
+        header_layout.setContentsMargins(14, 0, 8, 0)
+        header_layout.setSpacing(8)
 
-        title = QLabel(
-            f"{section_name} {index + 1}"
+        icon_bubble = QLabel(SECTION_ICONS.get(section_name, "▣"))
+        icon_bubble.setFixedSize(30, 30)
+        icon_bubble.setAlignment(Qt.AlignCenter)
+        icon_bubble.setStyleSheet(
+            f"""
+            QLabel {{
+                background: {BRAND_SOFT};
+                color: {BRAND_DARK};
+                border-radius: 9px;
+                font-size: 15px;
+            }}
+            """
         )
 
-        title.setStyleSheet("""
-            QLabel {
-                color: white;
-                background: transparent;
-                border: none;
-                font-size: 13px;
-                font-weight: bold;
-            }
-        """)
+        title = QLabel(f"{section_name} {index + 1}")
+        title.setStyleSheet(
+            f"color: {TEXT}; font-size: 13px; font-weight: 600;"
+        )
 
+        header_layout.addWidget(icon_bubble)
         header_layout.addWidget(title)
         header_layout.addStretch()
 
         if section_name not in SINGLE_SECTIONS:
-            delete_button = QPushButton("▣")
-            delete_button.setToolTip(
-                "Delete this item"
+            up_button = self._action_button(
+                "↑",
+                "Move up",
+                self.move_up_callback,
+                enabled=index > 0,
             )
-            delete_button.setFixedSize(27, 27)
-            delete_button.setCursor(
-                Qt.PointingHandCursor
+            down_button = self._action_button(
+                "↓",
+                "Move down",
+                self.move_down_callback,
+                enabled=(
+                    total_count is None or index < total_count - 1
+                ),
             )
-            delete_button.setStyleSheet(
-                self.header_button_style()
-            )
-            delete_button.clicked.connect(
-                lambda:
-                self.delete_callback(self.index)
-            )
-
-            up_button = QPushButton("↑")
-            up_button.setToolTip("Move up")
-            up_button.setFixedSize(27, 27)
-            up_button.setCursor(
-                Qt.PointingHandCursor
-            )
-            up_button.setEnabled(index > 0)
-            up_button.setStyleSheet(
-                self.header_button_style()
-            )
-            up_button.clicked.connect(
-                lambda:
-                self.move_up_callback(self.index)
+            delete_button = self._action_button(
+                "🗑",
+                "Delete this entry",
+                self.delete_callback,
+                danger=True,
             )
 
-            down_button = QPushButton("↓")
-            down_button.setToolTip("Move down")
-            down_button.setFixedSize(27, 27)
-            down_button.setCursor(
-                Qt.PointingHandCursor
-            )
-            down_button.setStyleSheet(
-                self.header_button_style()
-            )
-            down_button.clicked.connect(
-                lambda:
-                self.move_down_callback(self.index)
-            )
-
-            header_layout.addWidget(delete_button)
             header_layout.addWidget(up_button)
             header_layout.addWidget(down_button)
+            header_layout.addWidget(delete_button)
 
         root.addWidget(header)
 
-        form_container = QWidget()
+        form_container = QFrame()
+        form_container.setObjectName("entryBody")
 
         form_layout = QVBoxLayout(form_container)
-        form_layout.setContentsMargins(10, 2, 10, 0)
-        form_layout.setSpacing(10)
+        form_layout.setContentsMargins(14, 14, 14, 16)
+        form_layout.setSpacing(12)
 
         if section_name in SECTION_FIELDS:
-                                                            
             if section_name == "Personal Details":
                 self.photo_widget = PhotoWidget(
-                    image_path=self.record.get(
-                        "Photo",
-                        "",
-                    ),
+                    image_path=self.record.get("Photo", ""),
                     parent=form_container,
                 )
+                form_layout.addWidget(self.photo_widget)
 
-                form_layout.addWidget(
-                    self.photo_widget
-                )
-
-            for field, field_type in SECTION_FIELDS[
-                section_name
-            ]:
+            for field, field_type in SECTION_FIELDS[section_name]:
                 input_widget = OutlinedInput(
                     field,
-                    multiline=(
-                        field_type == "text"
-                    ),
-                    value=self.record.get(
-                        field,
-                        "",
-                    ),
+                    multiline=(field_type == "text"),
+                    value=self.record.get(field, ""),
                 )
-
                 self.inputs[field] = input_widget
-
-                form_layout.addWidget(
-                    input_widget
-                )
+                form_layout.addWidget(input_widget)
 
         elif section_name == "Professional Summary":
             input_widget = OutlinedInput(
                 "Summary",
                 multiline=True,
-                value=self.record.get(
-                    "Summary",
-                    "",
-                ),
+                value=self.record.get("Summary", ""),
             )
-
             self.inputs["Summary"] = input_widget
-
-            form_layout.addWidget(
-                input_widget
-            )
+            form_layout.addWidget(input_widget)
 
         elif section_name == "Signature":
-            signature_label = QLabel(
-                "Draw your signature"
+            hint = QLabel(
+                "Draw with your mouse or trackpad, or upload an image. "
+                "White backgrounds are removed automatically."
             )
-
-            signature_label.setStyleSheet("""
-                QLabel {
-                    color: #555555;
-                    font-size: 11px;
-                    font-weight: bold;
-                }
-            """)
+            hint.setWordWrap(True)
+            hint.setStyleSheet(f"color: {MUTED}; font-size: 11px;")
 
             self.signature = SignatureWidget()
+            self.signature.load_image(self.record.get("image", ""))
 
-            self.signature.load_image(
-                self.record.get(
-                    "image",
-                    "",
-                )
-            )
+            upload_button = QPushButton("Upload signature image")
+            upload_button.setCursor(Qt.PointingHandCursor)
+            upload_button.setStyleSheet(neutral_button())
+            upload_button.clicked.connect(self.signature.select_image)
 
-            upload_button = QPushButton(
+            clear_button = QPushButton("Clear")
+            clear_button.setCursor(Qt.PointingHandCursor)
+            clear_button.setStyleSheet(neutral_button())
+            clear_button.clicked.connect(self.signature.clear)
 
+            buttons_row = QHBoxLayout()
+            buttons_row.setSpacing(8)
+            buttons_row.addWidget(upload_button)
+            buttons_row.addWidget(clear_button)
+            buttons_row.addStretch()
 
-                "Select or Replace Signature Image"
-
-
-            )
-
-
-
-            upload_button.setStyleSheet(
-
-
-                neutral_button()
-
-
-            )
-
-
-
-            upload_button.clicked.connect(
-
-
-                self.signature.select_image
-
-
-            )
-
-
-
-            clear_button = QPushButton(
-                "Clear Signature"
-            )
-
-            clear_button.setStyleSheet(
-                neutral_button()
-            )
-
-            clear_button.clicked.connect(
-                self.signature.clear
-            )
-
-            form_layout.addWidget(
-                signature_label
-            )
-
-            form_layout.addWidget(
-                self.signature
-            )
-
-            form_layout.addWidget(
-                upload_button
-            )
-
-            form_layout.addWidget(
-                clear_button
-            )
+            form_layout.addWidget(hint)
+            form_layout.addWidget(self.signature)
+            form_layout.addLayout(buttons_row)
 
         root.addWidget(form_container)
+
+    def _action_button(self, glyph, tooltip, callback, enabled=True, danger=False):
+        button = QPushButton(glyph)
+        button.setToolTip(tooltip)
+        button.setFixedSize(30, 30)
+        button.setCursor(Qt.PointingHandCursor)
+        button.setEnabled(enabled)
+        button.setObjectName("dangerIconButton" if danger else "iconButton")
+        button.clicked.connect(lambda: callback(self.index))
+        return button
 
     @staticmethod
     def header_button_style():
         return """
             QPushButton {
-                color: white;
+                color: #7B7590;
                 background: transparent;
                 border: none;
-                font-size: 18px;
-                font-weight: bold;
+                border-radius: 7px;
+                font-size: 16px;
+                font-weight: 600;
                 padding: 0;
             }
 
             QPushButton:hover {
-                background: rgba(255, 255, 255, 45);
-                border-radius: 4px;
+                background: #F1EDFF;
+                color: #5636E0;
             }
 
             QPushButton:disabled {
-                color: rgba(255, 255, 255, 90);
+                color: #CFCADD;
             }
         """
 
@@ -1143,36 +959,22 @@ class EntryCard(QFrame):
             image_path = ""
 
             if self.signature is not None:
-                saved_path = (
-                    self.signature.save_signature()
-                )
+                saved_path = self.signature.save_signature()
 
                 if saved_path:
-                    image_path = _safe_existing_path(
-                        saved_path,
-                        SIGNATURES_DIR,
-                    )
+                    image_path = _safe_existing_path(saved_path, SIGNATURES_DIR)
 
-                if (
-                    self.signature.has_signature
-                    and not image_path
-                ):
+                if self.signature.has_signature and not image_path:
                     QMessageBox.warning(
                         self,
-                        "Signature Error",
-                        (
-                            "The signature image could not "
-                            "be saved."
-                        ),
+                        "Signature error",
+                        "The signature image could not be saved.",
                     )
 
-            return {
-                "image": image_path,
-            }
+            return {"image": image_path}
 
         record = {}
 
-                                                          
         if (
             self.section_name == "Personal Details"
             and self.photo_widget is not None
@@ -1190,70 +992,198 @@ class EntryCard(QFrame):
 
     def focus_first_input(self):
         if self.inputs:
-            first_input = next(
-                iter(self.inputs.values())
-            )
-
+            first_input = next(iter(self.inputs.values()))
             first_input.input.setFocus()
+            cursor = first_input.input.textCursor()
+            cursor.movePosition(QTextCursor.End)
+            first_input.input.setTextCursor(cursor)
+
+
+# ---------------------------------------------------------------------------
+# Section tiles
+# ---------------------------------------------------------------------------
+
 
 class SectionTile(QFrame):
+    """Clickable summary card for one resume section."""
+
     def __init__(
         self,
         title,
         callback,
+        record_count=None,
+        is_filled=None,
     ):
         super().__init__()
 
         self.title = title
         self.callback = callback
 
-        self.setFixedSize(120, 110)
-        self.setCursor(
-            Qt.PointingHandCursor
-        )
+        if is_filled is None:
+            is_filled = bool(record_count)
 
-        self.setStyleSheet("""
-            QFrame {
-                background: white;
-                border: 1px solid #DDDDDD;
-                border-radius: 8px;
-            }
-
-            QFrame:hover {
-                background: #EEEEEE;
-            }
-        """)
+        self.setObjectName("sectionTile")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setMinimumHeight(116)
+        self.setMaximumHeight(116)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setToolTip(f"Edit {title}")
 
         layout = QVBoxLayout(self)
-        layout.setAlignment(Qt.AlignCenter)
+        layout.setContentsMargins(13, 12, 13, 12)
+        layout.setSpacing(6)
 
-        icon = QLabel(
-            SECTION_ICONS.get(
-                title,
-                "▣",
-            )
-        )
+        top_row = QHBoxLayout()
+        top_row.setSpacing(6)
 
+        icon = QLabel(SECTION_ICONS.get(title, "▣"))
+        icon.setFixedSize(36, 36)
         icon.setAlignment(Qt.AlignCenter)
-
         icon.setStyleSheet(
-            f"font-size: 25px; color: {PURPLE};"
+            f"""
+            QLabel {{
+                background: {BRAND_SOFT};
+                color: {BRAND_DARK};
+                border-radius: 11px;
+                font-size: 17px;
+            }}
+            """
         )
+
+        top_row.addWidget(icon)
+        top_row.addStretch()
+
+        if is_filled:
+            check = QLabel("✓")
+            check.setFixedSize(20, 20)
+            check.setAlignment(Qt.AlignCenter)
+            check.setStyleSheet(
+                f"""
+                QLabel {{
+                    background: {SUCCESS_SOFT};
+                    color: {SUCCESS};
+                    border-radius: 10px;
+                    font-size: 11px;
+                    font-weight: 700;
+                }}
+                """
+            )
+            top_row.addWidget(check)
+
+        layout.addLayout(top_row)
 
         label = QLabel(title)
-        label.setAlignment(Qt.AlignCenter)
         label.setWordWrap(True)
-
         label.setStyleSheet(
-            "font-size: 11px;"
-            "font-weight: bold;"
-            "color: #444444;"
+            f"color: {TEXT}; font-size: 12.5px; font-weight: 600;"
         )
 
-        layout.addWidget(icon)
         layout.addWidget(label)
+
+        if record_count is None:
+            subtitle_text = "Tap to edit"
+        elif record_count <= 0:
+            subtitle_text = "Not started"
+        elif record_count == 1:
+            subtitle_text = "1 entry"
+        else:
+            subtitle_text = f"{record_count} entries"
+
+        subtitle = QLabel(subtitle_text)
+        subtitle.setStyleSheet(
+            f"color: {SUCCESS if is_filled else FAINT}; font-size: 11px; font-weight: 500;"
+        )
+        layout.addWidget(subtitle)
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
             self.callback(self.title)
+            event.accept()
+            return
+        super().mousePressEvent(event)
 
+
+class AddSectionTile(QFrame):
+    """Dashed tile that opens the 'Add sections' dialog."""
+
+    def __init__(self, callback):
+        super().__init__()
+        self.callback = callback
+
+        self.setObjectName("addSectionTile")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setMinimumHeight(116)
+        self.setMaximumHeight(116)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.setToolTip("Add more sections to your resume")
+
+        layout = QVBoxLayout(self)
+        layout.setAlignment(Qt.AlignCenter)
+        layout.setSpacing(4)
+
+        plus = QLabel("＋")
+        plus.setAlignment(Qt.AlignCenter)
+        plus.setStyleSheet(
+            f"color: {BRAND}; font-size: 22px; font-weight: 400;"
+        )
+
+        label = QLabel("Add section")
+        label.setAlignment(Qt.AlignCenter)
+        label.setStyleSheet(
+            f"color: {BRAND_DARK}; font-size: 12.5px; font-weight: 600;"
+        )
+
+        layout.addWidget(plus)
+        layout.addWidget(label)
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self.callback()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+
+# ---------------------------------------------------------------------------
+# Toast notification
+# ---------------------------------------------------------------------------
+
+
+class Toast(QLabel):
+    """Small transient notification shown at the bottom of a page."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setAlignment(Qt.AlignCenter)
+        self.setStyleSheet(
+            f"""
+            QLabel {{
+                background: {TEXT};
+                color: #FFFFFF;
+                border-radius: 11px;
+                padding: 10px 18px;
+                font-size: 12.5px;
+                font-weight: 600;
+            }}
+            """
+        )
+        self.hide()
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self.hide)
+
+    def show_message(self, text, duration_ms=2000):
+        self.setText(f"✓  {text}")
+        self.adjustSize()
+        self.reposition()
+        self.show()
+        self.raise_()
+        self._timer.start(duration_ms)
+
+    def reposition(self):
+        parent = self.parentWidget()
+        if parent is None:
+            return
+        x = (parent.width() - self.width()) // 2
+        y = parent.height() - self.height() - 26
+        self.move(max(12, x), max(12, y))

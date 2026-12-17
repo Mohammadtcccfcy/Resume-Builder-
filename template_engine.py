@@ -9,22 +9,9 @@ from pathlib import Path
 from types import ModuleType
 from urllib.parse import urlparse
 
-from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QTextDocument
-from PySide6.QtWidgets import (
-    QDialog,
-    QDialogButtonBox,
-    QLabel,
-    QListWidget,
-    QPushButton,
-    QSplitter,
-    QTextEdit,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtCore import QUrl
 
 from config import JSON_ENCODING, TEMPLATES_DIR
-from html_utils import sanitize_limited_html
 
 
 _LAYOUT_FILENAME = "layout.html"
@@ -242,13 +229,34 @@ def _extract_resume_content(fallback_html: str) -> str:
         flags=re.IGNORECASE | re.DOTALL,
     )
 
-    raw_content = (
-        "\n".join(section_matches).strip()
-        if section_matches
-        else raw_body
-    )
+    if section_matches:
+        raw_content = "\n".join(section_matches).strip()
+    else:
+        # Legacy template layouts render their own header, so drop the
+        # duplicated header table while keeping the structured sections.
+        raw_content = re.sub(
+            r"<table\b[^>]*class=[\"'][^\"']*header-table[^\"']*[\"'][^>]*>.*?</table\s*>",
+            "",
+            raw_body,
+            count=1,
+            flags=re.IGNORECASE | re.DOTALL,
+        ).strip()
 
-    return sanitize_limited_html(raw_content)
+    # The fallback document is generated and sanitized by the application;
+    # strip executable blocks defensively before handing it to templates.
+    raw_content = re.sub(
+        r"<(script|style)\b[^>]*>.*?</\1\s*>",
+        "",
+        raw_content,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    raw_content = re.sub(
+        r"\s+on[a-z]+\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)",
+        "",
+        raw_content,
+        flags=re.IGNORECASE,
+    )
+    return raw_content.strip()
 
 
 def _local_file_url(path_value) -> str:
@@ -725,156 +733,3 @@ def render_template(
         resume,
         fallback_html,
     )
-
-
-class TemplateDialog(QDialog):
-    DEFAULT_ITEM = "Default layout"
-
-    def __init__(self, resume, fallback_html, parent=None):
-        super().__init__(parent)
-
-        self.resume = resume
-        self.fallback_html = fallback_html
-        self.template_paths = {}
-        self._document = QTextDocument()
-        self._selected_html = fallback_html
-        self._selected_template_folder = None
-
-        self.setWindowTitle("Choose Resume Template")
-        self.resize(1000, 700)
-
-        root = QVBoxLayout(self)
-        splitter = QSplitter(Qt.Horizontal)
-        root.addWidget(splitter, 1)
-
-        left = QWidget()
-        left_layout = QVBoxLayout(left)
-        left_layout.addWidget(QLabel("Templates"))
-
-        self.template_list = QListWidget()
-        self.template_list.addItem(self.DEFAULT_ITEM)
-        left_layout.addWidget(self.template_list, 1)
-
-        refresh_button = QPushButton("Refresh")
-        refresh_button.clicked.connect(self.reload_templates)
-        left_layout.addWidget(refresh_button)
-
-        splitter.addWidget(left)
-
-        right = QWidget()
-        right_layout = QVBoxLayout(right)
-        right_layout.addWidget(QLabel("Preview"))
-
-        self.preview = QTextEdit()
-        self.preview.setReadOnly(True)
-        self.preview.setDocument(self._document)
-        right_layout.addWidget(self.preview, 1)
-
-        self.status_label = QLabel("")
-        self.status_label.setWordWrap(True)
-        self.status_label.setStyleSheet("color: #a33;")
-        right_layout.addWidget(self.status_label)
-
-        splitter.addWidget(right)
-        splitter.setSizes([260, 740])
-
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.Ok | QDialogButtonBox.Cancel
-        )
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        root.addWidget(buttons)
-
-        self.template_list.currentRowChanged.connect(
-            self.update_preview
-        )
-
-        self.reload_templates()
-
-    def reload_templates(self):
-        current_item = self.template_list.currentItem()
-        selected_name = (
-            current_item.text()
-            if current_item
-            else self.DEFAULT_ITEM
-        )
-
-        self.template_list.blockSignals(True)
-        self.template_list.clear()
-        self.template_paths.clear()
-        self.template_list.addItem(self.DEFAULT_ITEM)
-
-        for folder in list_template_folders():
-            self.template_paths[folder.name] = folder
-            self.template_list.addItem(folder.name)
-
-        matches = self.template_list.findItems(
-            selected_name,
-            Qt.MatchExactly,
-        )
-        selected_item = (
-            matches[0]
-            if matches
-            else self.template_list.item(0)
-        )
-        self.template_list.setCurrentItem(selected_item)
-        self.template_list.blockSignals(False)
-
-        self.update_preview()
-
-    def update_preview(self, *_args):
-        item = self.template_list.currentItem()
-        name = item.text() if item else self.DEFAULT_ITEM
-
-        warning = ""
-        rendered = self.fallback_html
-        selected_folder = None
-
-        if name != self.DEFAULT_ITEM:
-            try:
-                selected_folder = self.template_paths[name]
-                rendered, warning = apply_template_bundle(
-                    selected_folder,
-                    self.resume,
-                    self.fallback_html,
-                )
-            except (
-                AttributeError,
-                ImportError,
-                KeyError,
-                OSError,
-                RuntimeError,
-                TypeError,
-                UnicodeError,
-                ValueError,
-            ) as error:
-                warning = f"{exc} Default layout is used."
-                rendered = self.fallback_html
-                selected_folder = None
-
-        self._selected_html = rendered
-        self._selected_template_folder = selected_folder
-        self._document.setBaseUrl(
-            QUrl.fromLocalFile(
-                str(selected_folder.resolve()) + "/"
-            )
-            if selected_folder
-            else QUrl()
-        )
-        self._document.setHtml(rendered)
-        self.status_label.setText(warning)
-
-    def selected_document(self):
-        return self._document
-
-    def selected_html(self):
-        return self._selected_html
-
-    def selected_template_folder(self):
-        return self._selected_template_folder
-
-    def selected_template_name(self):
-        if self._selected_template_folder is None:
-            return ""
-
-        return self._selected_template_folder.name

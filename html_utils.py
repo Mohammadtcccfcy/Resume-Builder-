@@ -261,51 +261,49 @@ def is_supported_rich_html(text):
     )
 
 
+class _PlainTextExtractor(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.parts = []
+
+    def handle_data(self, data):
+        if data:
+            self.parts.append(data)
+
+    def handle_starttag(self, tag, attrs):
+        if tag.lower() in {"br", "p", "div", "li"}:
+            self.parts.append(" ")
+
+    def text(self):
+        return " ".join("".join(self.parts).split())
+
+
+def plain_text_from_html(value):
+    """Convert rich-text/HTML fields into a clean single-line string."""
+
+    raw = _unwrap_legacy_html_document(str(value or "")).strip()
+    if not raw:
+        return ""
+    if not is_supported_rich_html(raw):
+        return " ".join(html.unescape(raw).split())
+
+    parser = _PlainTextExtractor()
+    try:
+        parser.feed(raw)
+        parser.close()
+        return parser.text()
+    except Exception:
+        return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", raw)).split())
+
+
 def ask_for_url(parent):
     dialog = QInputDialog(parent)
-    dialog.setWindowTitle("Link it")
-    dialog.setLabelText("Enter URL:")
+    dialog.setWindowTitle("Add link")
+    dialog.setLabelText("Enter a URL (https:// will be added automatically):")
+    dialog.setOkButtonText("Insert link")
+    dialog.setCancelButtonText("Cancel")
     dialog.setTextValue("")
-
-    dialog.setStyleSheet(
-        """
-        QInputDialog {
-            background-color: #ffffff;
-            color: #202020;
-        }
-
-        QInputDialog QLabel {
-            background-color: #ffffff;
-            color: #202020;
-        }
-
-        QInputDialog QLineEdit {
-            min-height: 28px;
-            padding: 3px 6px;
-            background-color: #ffffff;
-            color: #202020;
-            border: 1px solid #9a9a9a;
-            border-radius: 3px;
-            selection-background-color: #bcd7ff;
-            selection-color: #101010;
-        }
-
-        QInputDialog QPushButton {
-            min-width: 70px;
-            min-height: 26px;
-            padding: 2px 10px;
-            background-color: #f3f3f3;
-            color: #202020;
-            border: 1px solid #999999;
-            border-radius: 3px;
-        }
-
-        QInputDialog QPushButton:hover {
-            background-color: #e7f0ff;
-            border-color: #4c8ed9;
-        }
-    """
-    )
+    dialog.resize(420, dialog.sizeHint().height())
 
     if dialog.exec() != QDialog.Accepted:
         return "", False

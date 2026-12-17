@@ -34,6 +34,25 @@ SECTION_TITLES = {
 
 FIELD_LABELS = {
     "Full Name": "Full Name",
+    "Skill Name": "Skill",
+    "Skill Level": "Level",
+    "Course Name": "Course",
+    "Interest": "Interest",
+    "Achievement Title": "Achievement",
+    "Activity Title": "Activity",
+    "Objective Title": "Objective",
+    "Company / Organization": "Company",
+    "University / Institute": "University",
+    "Provider / Institute": "Provider",
+    "Description and Achievements": "Description",
+    "Thesis / Description": "Thesis",
+    "Objective Description": "Description",
+    "GPA / Grade": "GPA",
+    "Field of Study": "Field of Study",
+    "Certificate / Score": "Certificate",
+    "Relationship": "Relationship",
+    "Date of Birth": "Date of Birth",
+    "Address": "Address",
     "Professional Title": "Professional Title",
     "Email": "Email",
     "Phone": "Phone",
@@ -46,7 +65,6 @@ FIELD_LABELS = {
     "Company": "Company",
     "Position": "Position",
     "Degree": "Degree",
-    "Field of Study": "Field of Study",
     "Start Date": "Start Date",
     "End Date": "End Date",
     "Location": "Location",
@@ -83,21 +101,31 @@ PRIMARY_FIELDS = (
     "Job Title",
     "Degree",
     "Course",
+    "Course Name",
     "Project Name",
     "Title",
     "Name",
+    "Full Name",
     "Skill",
+    "Skill Name",
     "Language",
+    "Interest",
     "Achievement",
+    "Achievement Title",
     "Activity",
+    "Activity Title",
     "Objective",
+    "Objective Title",
 )
 
 SECONDARY_FIELDS = (
+    "Company / Organization",
     "Company",
+    "University / Institute",
     "Institution",
     "University",
     "School",
+    "Provider / Institute",
     "Organization",
     "Issuer",
     "Location",
@@ -106,11 +134,15 @@ SECONDARY_FIELDS = (
 
 DESCRIPTION_FIELDS = (
     "Description",
+    "Description and Achievements",
     "Summary",
     "Details",
     "Responsibilities",
     "Content",
     "Objective",
+    "Objective Description",
+    "Thesis / Description",
+    "Information",
 )
 
 DATE_START_FIELDS = (
@@ -562,6 +594,36 @@ def _render_sidebar_section(name, records):
                 )
                 continue
 
+        if name == "Skills":
+            skill = _first_value(
+                record,
+                ("Skill Name", "Skill", "Name", "Title"),
+            )
+            level = _first_value(
+                record,
+                ("Skill Level", "Level", "Proficiency"),
+            )
+            description = _first_value(
+                record,
+                ("Description", "Details"),
+            )
+
+            if skill:
+                row = (
+                    '<div class="language-row">'
+                    f'<span>{_rich_text(skill)}</span>'
+                    f'<span>{_rich_text(level)}</span>'
+                    '</div>'
+                )
+                if description:
+                    row += (
+                        f'<div class="sidebar-detail">'
+                        f'<span>{_rich_text(description)}</span>'
+                        '</div>'
+                    )
+                blocks.append(row)
+                continue
+
         fields = _visible_fields(record)
 
         if not fields:
@@ -721,12 +783,17 @@ def _render_project_record(record):
 def _render_main_record(record):
     primary = _first_value(record, PRIMARY_FIELDS)
     secondary = _first_value(record, SECONDARY_FIELDS)
+    location = _first_value(record, ("Location", "City / Country"))
     dates = _date_range(record)
     description = _first_value(record, DESCRIPTION_FIELDS)
+
+    if location and location != secondary:
+        secondary = f"{secondary} · {location}" if secondary else location
 
     excluded = (
         set(PRIMARY_FIELDS)
         | set(SECONDARY_FIELDS)
+        | {"Location", "City / Country"}
         | set(DATE_START_FIELDS)
         | set(DATE_END_FIELDS)
         | set(DESCRIPTION_FIELDS)
