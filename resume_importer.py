@@ -66,22 +66,22 @@ SECTION_ALIASES = {
 }
 
 DATE_PATTERN = re.compile(
-    r"(?i)\\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+    r"(?i)\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
     r"jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)?"
-    r"\\s*(?:19|20)\\d{2}\\b|\\b(?:19|20)\\d{2}\\b|"
-    r"(?:13|14)\\d{2}(?:[/.-](?:0?[1-9]|1[0-2]))?(?:[/.-](?:0?[1-9]|[12]\\d|3[01]))?"
+    r"\s*(?:19|20)\d{2}\b|\b(?:19|20)\d{2}\b|"
+    r"(?:13|14)\d{2}(?:[/.-](?:0?[1-9]|1[0-2]))?(?:[/.-](?:0?[1-9]|[12]\d|3[01]))?"
 )
-EMAIL_PATTERN = re.compile(r"(?i)(?<![\\w.+-])[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+")
-URL_PATTERN = re.compile(r"(?i)\\b(?:https?://|www\\.)[^\\s<>]+|\\b(?:linkedin\\.com|github\\.com)/[^\\s<>]+")
-PHONE_PATTERN = re.compile(r"(?<!\\w)(?:\\+?\\d[\\d ()-]{6,}\\d)(?!\\w)")
-BULLET_PATTERN = re.compile(r"^\\s*(?:[•●▪◦■□◆◇*+]|[-–—])\\s+")
-PAGE_NUMBER_PATTERN = re.compile(r"^\\s*(?:page\\s+)?\\d+(?:\\s+(?:of|/)\\s*\\d+)?\\s*$", re.I)
+EMAIL_PATTERN = re.compile(r"(?i)(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+URL_PATTERN = re.compile(r"(?i)\b(?:https?://|www\.)[^\s<>]+|\b(?:linkedin\.com|github\.com)/[^\s<>]+")
+PHONE_PATTERN = re.compile(r"(?<!\w)(?:\+?\d[\d ()-]{6,}\d)(?!\w)")
+BULLET_PATTERN = re.compile(r"^\s*(?:[•●▪◦■□◆◇*+]|[-–—])\s+")
+PAGE_NUMBER_PATTERN = re.compile(r"^\s*(?:page\s+)?\d+(?:\s+(?:of|/)\s*\d+)?\s*$", re.I)
 
 
 def _normalized_label(value: str) -> str:
     value = value.replace("\u200c", " ").replace("&", " and ")
-    value = re.sub(r"[\\s_:|/\\-]+", " ", value.casefold()).strip()
-    return re.sub(r"\\s+", " ", value)
+    value = re.sub(r"[\s_:|/\-]+", " ", value.casefold()).strip()
+    return re.sub(r"\s+", " ", value)
 
 
 HEADING_MAP = {
@@ -93,7 +93,7 @@ HEADING_MAP = {
 
 def _clean_line(value: str) -> str:
     value = value.replace("\u00a0", " ").replace("\u200e", "").replace("\u200f", "")
-    return re.sub(r"[ \\t]+", " ", value).strip()
+    return re.sub(r"[ \t]+", " ", value).strip()
 
 
 def _clean_text(value: str) -> str:
@@ -162,6 +162,23 @@ def _extract_docx_text(path: Path) -> str:
     return text
 
 
+def _extract_txt_text(path: Path) -> str:
+    data = path.read_bytes()
+    content = None
+    for encoding in ("utf-8-sig", "utf-16", "latin-1"):
+        try:
+            content = data.decode(encoding)
+            break
+        except UnicodeError:
+            continue
+    if content is None:
+        raise ResumeImportError("Unable to read the text file.")
+    text = _clean_text(content.replace("\r\n", "\n").replace("\r", "\n"))
+    if not text:
+        raise ResumeImportError("No text was found in the TXT file.")
+    return text
+
+
 def extract_text(source_path: str | Path) -> str:
     path = Path(source_path).expanduser().resolve()
     if not path.is_file():
@@ -171,7 +188,9 @@ def extract_text(source_path: str | Path) -> str:
         return _extract_pdf_text(path)
     if suffix == ".docx":
         return _extract_docx_text(path)
-    raise ResumeImportError("Unsupported file type. Select a PDF or DOCX file.")
+    if suffix == ".txt":
+        return _extract_txt_text(path)
+    raise ResumeImportError("Unsupported file type. Select a PDF, DOCX or TXT file.")
 
 
 def _heading_section(line: str) -> str | None:
@@ -273,7 +292,7 @@ def _date_values(text: str) -> list[str]:
         value = _clean_line(match.group(0))
         if value and value not in values:
             values.append(value)
-    if re.search(r"(?i)\\b(?:present|current|now)\\b|تاکنون|اکنون", text):
+    if re.search(r"(?i)\b(?:present|current|now)\b|تاکنون|اکنون", text):
         values.append("Present")
     return values
 
@@ -282,21 +301,52 @@ def _description(lines: list[str], skip: int = 0) -> str:
     return "\n".join(line for line in lines[skip:] if line).strip()
 
 
+def _is_date_only(line: str) -> bool:
+    if not line:
+        return False
+    remainder = DATE_PATTERN.sub("", line)
+    remainder = re.sub(r"(?i)\b(?:present|current|now)\b", "", remainder)
+    remainder = re.sub(r"[\s|,;:/–—()\[\]-]+", "", remainder)
+    return not remainder and bool(
+        DATE_PATTERN.search(line)
+        or re.search(r"(?i)\b(?:present|current|now)\b", line)
+    )
+
+
+def _content_lines(lines: list[str], skip: int = 0) -> str:
+    return "\n".join(
+        line
+        for line in lines[skip:]
+        if line and not _is_date_only(line)
+    ).strip()
+
+
 def _parse_experiences(lines: list[str]) -> list[dict[str, str]]:
     records = []
     for group in _split_entries(lines):
         record = {field: "" for field, _ in SECTION_FIELDS["Experiences"]}
         header = group[0] if group else ""
-        parts = [part.strip() for part in re.split(r"\\s*[|]\\s*|\\s+[–—]\\s+|\\s+at\\s+|\\s+@\\s+", header, maxsplit=2) if part.strip()]
+        parts = [part.strip() for part in re.split(r"\s*[|]\s*|\s+[–—]\s+|\s+at\s+|\s+@\s+", header, maxsplit=2) if part.strip()]
         record["Job Title"] = parts[0] if parts else header
         if len(parts) > 1:
             record["Company / Organization"] = parts[1]
+        consumed = 1
+        if (
+            not record["Company / Organization"]
+            and len(group) > 1
+            and group[1]
+            and not _is_date_only(group[1])
+            and len(group[1]) <= 70
+            and not group[1].endswith(".")
+        ):
+            record["Company / Organization"] = group[1]
+            consumed = 2
         dates = _date_values(" ".join(group))
         if dates:
             record["Start Date"] = dates[0]
         if len(dates) > 1:
             record["End Date"] = dates[-1]
-        record["Description and Achievements"] = _description(group, 1)
+        record["Description and Achievements"] = _content_lines(group, consumed)
         records.append(record)
     return records
 
@@ -305,18 +355,21 @@ def _parse_education(lines: list[str]) -> list[dict[str, str]]:
     records = []
     for group in _split_entries(lines):
         record = {field: "" for field, _ in SECTION_FIELDS["Education"]}
-        parts = [part.strip() for part in re.split(r"\\s*[|]\\s*|\\s+[–—]\\s+|\\s*,\\s*", group[0], maxsplit=2) if part.strip()]
+        parts = [part.strip() for part in re.split(r"\s*[|]\s*|\s+[–—]\s+|\s*,\s*", group[0], maxsplit=2) if part.strip()]
         record["Degree"] = parts[0] if parts else group[0]
         if len(parts) > 1:
             record["Field of Study"] = parts[1]
+        consumed = 1
         if len(group) > 1:
-            record["University / Institute"] = group[1]
+            if not _is_date_only(group[1]):
+                record["University / Institute"] = group[1]
+            consumed = 2
         dates = _date_values(" ".join(group))
         if dates:
             record["Start Date"] = dates[0]
         if len(dates) > 1:
             record["End Date"] = dates[-1]
-        record["Thesis / Description"] = _description(group, 2)
+        record["Thesis / Description"] = _content_lines(group, consumed)
         records.append(record)
     return records
 
@@ -332,7 +385,7 @@ def _parse_list_section(section: str, lines: list[str]) -> list[dict[str, str]]:
             expanded = [part.strip() for part in re.split(r"[,;|•]", group[0]) if part.strip()]
         for index, item in enumerate(expanded):
             record = {field: "" for field in fields}
-            parts = [part.strip() for part in re.split(r"\\s*[|:]\\s*|\\s+[–—]\\s+", item, maxsplit=2) if part.strip()]
+            parts = [part.strip() for part in re.split(r"\s*[|:]\s*|\s+[–—]\s+", item, maxsplit=2) if part.strip()]
             record[primary] = parts[0] if parts else item
             if len(parts) > 1 and len(fields) > 1:
                 record[fields[1]] = parts[1]

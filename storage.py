@@ -2,10 +2,8 @@ import json
 import logging
 import uuid
 from datetime import datetime
-from pathlib import Path
 from urllib.parse import urlparse
 
-from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QInputDialog
 
 from config import (
@@ -101,7 +99,11 @@ def _migrate_resume(resume):
     if "created_at" not in resume or not resume.get("created_at"):
         resume["created_at"] = datetime.now().isoformat(timespec="seconds")
 
-    resume["updated_at"] = datetime.now().isoformat(timespec="seconds")
+    if "updated_at" not in resume or not resume.get("updated_at"):
+        resume["updated_at"] = resume.get("created_at") or datetime.now().isoformat(
+            timespec="seconds"
+        )
+
     resume["template_name"] = _normalize_template_name(
         resume.get("template_name", "")
     )
@@ -230,9 +232,9 @@ def primary_button():
             background: {PURPLE};
             color: white;
             border: none;
-            border-radius: 7px;
-            padding: 9px 15px;
-            font-weight: bold;
+            border-radius: 9px;
+            padding: 10px 16px;
+            font-weight: 600;
         }}
 
         QPushButton:hover {{
@@ -242,26 +244,38 @@ def primary_button():
         QPushButton:pressed {{
             background: #4527A0;
         }}
+
+        QPushButton:disabled {{
+            background: #D9D3EA;
+            color: #FFFFFF;
+        }}
     """
 
 
 def neutral_button():
     return """
         QPushButton {
-            background: #EEEEEE;
-            color: #333333;
-            border: none;
-            border-radius: 7px;
+            background: #FFFFFF;
+            color: #4B4562;
+            border: 1px solid #E7E3F1;
+            border-radius: 9px;
             padding: 9px 15px;
-            font-weight: bold;
+            font-weight: 600;
         }
 
         QPushButton:hover {
-            background: #DDDDDD;
+            background: #F1EDFF;
+            border-color: #D7D1E8;
         }
 
         QPushButton:pressed {
-            background: #CCCCCC;
+            background: #E3DBFF;
+        }
+
+        QPushButton:disabled {
+            background: #F3F1FA;
+            color: #A8A2BA;
+            border-color: #E7E3F1;
         }
     """
 
@@ -269,20 +283,56 @@ def neutral_button():
 def danger_button():
     return """
         QPushButton {
-            background: #D32F2F;
-            color: white;
-            border: none;
-            border-radius: 7px;
+            background: #FDECEE;
+            color: #B42332;
+            border: 1px solid #F7CDD2;
+            border-radius: 9px;
             padding: 9px 15px;
-            font-weight: bold;
+            font-weight: 600;
         }
 
         QPushButton:hover {
-            background: #B71C1C;
+            background: #FBD9DE;
+            border-color: #F2B6BE;
         }
 
         QPushButton:pressed {
-            background: #8E0000;
+            background: #F7C4CB;
+        }
+    """
+
+
+def success_button():
+    return """
+        QPushButton {
+            background: #159A55;
+            color: white;
+            border: none;
+            border-radius: 9px;
+            padding: 10px 16px;
+            font-weight: 600;
+        }
+
+        QPushButton:hover {
+            background: #0F7A42;
+        }
+    """
+
+
+def ghost_button():
+    return """
+        QPushButton {
+            background: transparent;
+            color: #7B7590;
+            border: none;
+            border-radius: 8px;
+            padding: 7px 10px;
+            font-weight: 600;
+        }
+
+        QPushButton:hover {
+            background: #F1EDFF;
+            color: #5636E0;
         }
     """
 
